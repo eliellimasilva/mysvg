@@ -1,4 +1,4 @@
-//! # vector
+//! # mysvg
 //!
 //! Biblioteca open-source e multiplataforma para vetorização de imagens
 //! raster em SVG.
@@ -6,9 +6,9 @@
 //! Este crate é a **biblioteca** do projeto: não contém nenhuma interface de
 //! linha de comando. Consumidores (outros projetos, aplicações desktop/web,
 //! serviços) devem depender apenas deste crate e implementar suas próprias
-//! interfaces sobre a API pública aqui definida. O binário `vector`
-//! distribuído pelo crate `vector-cli` é apenas um consumidor desta API —
-//! veja `crates/vector-cli` para um exemplo completo de uso.
+//! interfaces sobre a API pública aqui definida. O binário `mysvg`
+//! distribuído pelo crate `mysvg-cli` é apenas um consumidor desta API —
+//! veja `crates/mysvg-cli` para um exemplo completo de uso.
 //!
 //! ## Pipeline
 //!

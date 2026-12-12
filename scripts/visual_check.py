@@ -58,8 +58,8 @@ def rmse(png_arr, svg_path):
 
 
 CASES = [
-    ("circle", make_circle(96, 40.0, [220, 40, 40, 255]), 12.0),
-    ("donut", make_ring(72, 30.0, 14.0, [30, 60, 220, 255]), 16.0),
+    ("circle", make_circle(96, 40.0, [220, 40, 40, 255]), 9.0),
+    ("donut", make_ring(72, 30.0, 14.0, [30, 60, 220, 255]), 12.0),
     ("nodejs", None, 8.0),
 ]
 

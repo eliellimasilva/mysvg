@@ -1,17 +1,23 @@
-# vector
+# mysvg
 
-Projeto multiplataforma com foco em vetorização de imagens.
+Projeto multiplataforma com foco em vetorização de imagens raster em SVG.
 
-> **Status:** em desenvolvimento inicial (0.1.0). O pipeline já funciona
-> ponta a ponta com cor: PNG/JPEG/WebP/BMP → paleta em OKLab → camadas →
-> contornos → curvas → SVG agrupado por cor. Testes golden com orçamento de
-> tamanho e CI multiplataforma estão no lugar; faltam robustez de lib
-> (limites de entrada, fuzz) e o congelamento da API para a 1.0 — veja
-> [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> **Status:** v1.0.0 publicada no crates.io (`mysvg` e `mysvg-cli`). O
+> pipeline funciona ponta a ponta com cor: PNG/JPEG/WebP/BMP → paleta em
+> OKLab → camadas → contornos → curvas e arcos → SVG agrupado por cor. A
+> API pública segue mudanças só aditivas, e a mesma entrada gera o mesmo
+> SVG byte a byte.
 
 ## Objetivo
 
-O `vector` oferece uma forma acessível de converter imagens rasterizadas em gráficos vetoriais (SVG), com uma experiência consistente entre diferentes plataformas.
+O `mysvg` converte imagens rasterizadas em gráficos vetoriais (SVG), com
+uma experiência consistente entre diferentes plataformas.
+
+## Instalação
+
+```bash
+cargo install mysvg-cli
+```
 
 ## Arquitetura
 
@@ -19,14 +25,14 @@ O projeto é um **workspace Rust** com dois crates separados de propósito:
 
 ```text
 crates/
-├── vector/       Biblioteca: API pública de vetorização, reutilizável por qualquer projeto
-└── mysvg-cli/   Binário `vector`: apenas a interface de linha de comando
+├── mysvg/        Biblioteca: API pública de vetorização, reutilizável por qualquer projeto
+└── mysvg-cli/    Binário `mysvg`: apenas a interface de linha de comando
 ```
 
 | Crate | Papel | Quem depende dele |
 |---|---|---|
-| `vector` | Biblioteca (sem CLI, sem leitura de terminal/ambiente) | Outros projetos, apps desktop/web, serviços, ferramentas |
-| `mysvg-cli` | Binário `vector` — traduz argumentos → opções → biblioteca → arquivo/stdout | Usuários de terminal |
+| `mysvg` | Biblioteca (sem CLI, sem leitura de terminal/ambiente) | Outros projetos, apps desktop/web, serviços, ferramentas |
+| `mysvg-cli` | Binário `mysvg` — traduz argumentos → opções → biblioteca → arquivo/stdout | Usuários de terminal |
 
 A separação é a decisão central do projeto: **a biblioteca não sabe que o
 CLI existe**. O CLI é um consumidor dela, como qualquer outro projeto pode
@@ -35,7 +41,7 @@ ser.
 ## Uso da biblioteca
 
 ```rust
-use vector::{trace, VectorizeOptions};
+use mysvg::{trace, VectorizeOptions};
 
 let options = VectorizeOptions::default();
 let svg = trace(std::path::Path::new("entrada.png"), &options)?;
@@ -46,13 +52,13 @@ Quem já decodificou a imagem (apps desktop/web, serviços) usa
 `trace_pixels`, sem tocar em disco:
 
 ```rust
-use vector::{trace_pixels, RasterImage, VectorizeOptions};
+use mysvg::{trace_pixels, RasterImage, VectorizeOptions};
 
 let image = RasterImage::from_rgba8(width, height, &rgba_bytes)?;
 let svg = trace_pixels(&image, &VectorizeOptions::default())?;
 ```
 
-Erros são valores retornados (`vector::Error`): a biblioteca nunca imprime,
+Erros são valores retornados (`mysvg::Error`): a biblioteca nunca imprime,
 nunca sai do processo e nunca lê variáveis de ambiente — cabe ao consumidor
 decidir como exibir o problema.
 
@@ -65,7 +71,7 @@ A decodificação de arquivos vem da feature `raster`, ligada por padrão
 
 ```bash
 # entrada.png -> entrada.svg
-cargo run -p mysvg-cli -- entrada.png
+mysvg entrada.png
 
 # Opções úteis
 mysvg -p smooth -c 16 -o saida.svg foto.png
@@ -79,32 +85,35 @@ exatamente o mesmo SVG. A paleta é quantizada em OKLab (16 cores no preset
 região vira um path preenchido com sua cor média. Em imagens opacas, o
 fundo dominante é pintado como um `<rect>` (senão um fundo escuro com texto
 claro ficaria invisível) e buracos usam `fill-rule="evenodd"` no mesmo
-path da forma. Ruído de JPEG/AA é filtrado antes da segmentação, e regiões
-pequenas são absorvidas pelo vizinho.
+path da forma. Trechos circulares viram arcos SVG (`A`), o que evita
+facetas em curvas. Ruído de JPEG/AA é filtrado antes da segmentação, e
+regiões pequenas são absorvidas pelo vizinho.
 
 A especificação completa do CLI (sinopse, presets, exemplos e códigos de
-saída) está em [`docs/CLI.md`](docs/CLI.md). O desenho do pipeline e o
-roteiro de implementação até a v1.0.0 estão em
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+saída) está em [`docs/CLI.md`](docs/CLI.md). O desenho do pipeline e os
+marcos do projeto estão em [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Estrutura do repositório
 
 ```text
 .
-├── Cargo.toml            Workspace (membros: vector + mysvg-cli)
+├── Cargo.toml            Workspace (membros: mysvg + mysvg-cli)
 ├── crates/
-│   ├── vector/           Biblioteca pública
-│   └── mysvg-cli/       Binário `vector`
+│   ├── mysvg/            Biblioteca pública
+│   └── mysvg-cli/        Binário `mysvg`
 ├── docs/
 │   ├── CLI.md            Especificação do CLI
-│   └── ARCHITECTURE.md   Pipeline e roteiro até a v1.0.0
-└── .github/workflows/    CI (testes multiplataforma, lint e MSRV)
+│   └── ARCHITECTURE.md   Pipeline e marcos do projeto
+└── .github/workflows/    Build multiplataforma (Linux x64, Windows x64, Android aarch64)
 ```
 
 ## Contribuições
 
-Sugestões, relatos de problemas e contribuições são bem-vindos. Abra uma issue para discutir uma ideia ou relatar um problema antes de iniciar uma mudança maior.
+Sugestões, relatos de problemas e contribuições são bem-vindos. Abra uma
+issue para discutir uma ideia ou relatar um problema antes de iniciar uma
+mudança maior.
 
 ## Licença
 
-Distribuído sob a licença MIT. Consulte o arquivo [LICENSE](LICENSE) para ver o texto completo.
+Distribuído sob a licença MIT. Consulte o arquivo [LICENSE](LICENSE) para
+ver o texto completo.

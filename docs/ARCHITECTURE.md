@@ -1,11 +1,11 @@
 # Arquitetura e roteiro até a v1.0.0
 
-Documento de estudo que consolida como o `vector` deve ser implementado para
+Documento de estudo que consolida como o `mysvg` deve ser implementado para
 chegar a uma v1.0.0 sólida. Baseado em Potrace (Selinger), VTracer
 (visioncortex), `image`/`imageproc`/`kurbo` do ecossistema Rust e na
 arquitetura pública atual do VTracer.
 
-> **Decisão central:** construir o **core próprio** do `vector` (pipeline em
+> **Decisão central:** construir o **core próprio** do `mysvg` (pipeline em
 > estágios sobre IRs próprias), reutilizando apenas peças maduras e
 > permissivas do ecossistema (`image` para decodificação; ponto avaliado
 > para `kurbo`). Não embrulhar o crate `vtracer` como motor: isso
@@ -25,7 +25,7 @@ arquitetura pública atual do VTracer.
 - `turdsize` (padrão 2) remove speckles por área do caminho fechado.
 - Qualidade de curva excelente, mas: binário apenas, O(n²) limita imagens
   grandes, e o solver ótimo não escala para cor/foto.
-- **Lição para o `vector`:** a decomposição de fronteira orientada é a base
+- **Lição para o `mysvg`:** a decomposição de fronteira orientada é a base
   correta; `turdsize`/`alphamax`/`opttolerance` são conceitos que merecem
   equivalentes (`remove_noise`/`smoothing`/`tolerance` já previstos).
 
@@ -75,14 +75,14 @@ image -> Frontend -> ColorFitter -> Compositing -> Optimizer -> SvgWriter -> SVG
 | `geo` / `geo-types` | Não necessários no núcleo; geometria própria (pontos/curvas) basta. |
 | `img2svg` | Não é referência de arquitetura (projeto pequeno, escopo distinto); ignorar como base. |
 
-Licenças: tudo acima é MIT/Apache-2.0, compatível com o MIT do `vector`.
+Licenças: tudo acima é MIT/Apache-2.0, compatível com o MIT do `mysvg`.
 Regra permanente: **toda dependência nova precisa de justificativa no PR e
 de checagem de licença/manutenção** — biblioteca pública não pode virar
 refém de crate abandonado.
 
-## 2. Arquitetura proposta do `vector`
+## 2. Arquitetura proposta do `mysvg`
 
-Mesmos dois crates de hoje (`vector` lib + `mysvg-cli`), com a lib
+Mesmos dois crates de hoje (`mysvg` lib + `mysvg-cli`), com a lib
 organizada internamente em estágios espelhando o VTracer, mas com IR e API
 nossas:
 
@@ -169,16 +169,16 @@ sendo override por campo sobre o preset resolvido.
 
 ## 4. Roteiro de implementação (marcos)
 
-### M1 — Núcleo monocromático ponta a ponta *(concluído na 0.1.0)*
+### M1 — Núcleo monocromático ponta a ponta *(concluído na 1.0.0)*
 - `RasterImage` + decodificação PNG via `image` (feature `raster`).
 - `BinaryFrontend`: threshold + `alpha_threshold` + `invert`.
 - Extração de fronteira orientada (walking) + `turdsize`-like via área.
 - Simplificação Douglas-Peucker + ajuste cúbico simples (cantos preservados).
 - `SvgWriter` mínimo (absoluto, 2 casas) + `trace()` ligado.
-- **Saída do marco:** `vector logo_pb.png` gera SVG legível; testes com
+- **Saída do marco:** `mysvg logo_pb.png` gera SVG legível; testes com
   imagens sintéticas (círculo, quadrado, anel com buraco, duas formas).
 
-### M2 — Cor *(concluído na 0.1.0)*
+### M2 — Cor *(concluído na 1.0.0)*
 - Chaveamento de transparência por alfa; em imagens opacas, fundo
   dominante detectado por bins de 5 bits na borda (tolera ruído de JPEG).
   Sem cor dominante, a polaridade vem da luminância média da borda.
@@ -196,33 +196,54 @@ sendo override por campo sobre o preset resolvido.
 - Buracos: todos os subpaths de uma cor vão no mesmo `<path>` com
   `fill-rule="evenodd"`; paths separados não se anulariam.
 
-### M3 — Qualidade de curva e otimização *(concluído na 0.1.0)*
+### M3 — Qualidade de curva e otimização *(concluído na 1.0.0)*
 - Douglas-Peucker para detectar cantos e reduzir vértices; o ajuste cúbico
   é feito **por mínimos quadrados (algoritmo de Schneider) sobre o contorno
-  denso**, não interpolando os vértices. A curva passa pelo meio dos degraus
-  de 1 px da fronteira, o que remove o serrilhado sem mover os cantos. O erro
-  máximo do ajuste é a própria `tolerance`; `smoothing` encurta as alças.
-  Cantos só são preservados quando os dois lados são longos (degraus de
-  escada têm lados curtos e são suavizados).
+  denso**, não interpolando os vértices. O erro máximo do ajuste é a própria
+  `tolerance`; `smoothing` encurta as alças. Cantos só são preservados quando
+  os dois lados são longos (degraus de escada têm lados curtos e são
+  suavizados).
+- O contorno denso passa por três suavizações binomiais antes do ajuste, com
+  os extremos fixos. A escada de pixels oscila ±1 px em volta da borda real;
+  ajustar direto nela deixa ondulações visíveis. O ajuste usa o contorno
+  suavizado, mas **o erro é medido no contorno original**, então a curva não
+  se afasta da borda. `scripts/quality_report.py` mede RMSE, bytes e nós
+  antes e depois de cada mudança.
 - `OptimizerPass`: quantização, remoção de segmentos/colineares, writer
   com `H`/`V` e grouping `<g fill>`, budgets golden no CI.
+- Trechos quase circulares viram arcos SVG (`A`): o círculo é ajustado por
+  Kåsa, os extremos são projetados na circunferência e o arco só entra se o
+  resíduo for pequeno. Isso remove facetas em curvas sem piorar o RMSE.
 
-### M4 — Robustez de lib (pré-1.0)
-- `trace_pixels` e `RasterImage` públicos (feito); faltam limites de
-  entrada (dimensões/px máximos configuráveis) e erros mais finos.
-- MSRV declarada (1.88, exigida pelo `image` 0.25) e testada no CI;
-  docs.rs limpo, exemplos compiláveis, `cargo deny` (licenças), fuzz leve
-  no decodificador.
+### M4 — Robustez de lib *(parcial)*
+- `trace_pixels` e `RasterImage` públicos (feito).
+- Faltam limites de entrada (dimensões/px máximos configuráveis), erros
+  mais finos, `cargo deny` (licenças) e fuzz leve no decodificador.
+- MSRV declarada (1.88, exigida pelo `image` 0.25).
 - CLI: flags novas só se mapearem 1:1 às opções da lib.
 
-### M5 — v1.0.0
-Interface pública congelada (mudanças só aditivas), CHANGELOG, matriz de
-plataformas testada (Linux/macOS/Windows), release source + binaries,
-critérios de aceite abaixo.
+### M5 — v1.0.0 *(publicada)*
+Crates `mysvg` e `mysvg-cli` 1.0.0 no crates.io, com interface pública
+congelada (mudanças só aditivas) e builds de Linux x64, Windows x64 e
+Android aarch64. Faltam CHANGELOG e validação em macOS.
+
+### Resultados negativos (testados e descartados)
+- **Biarco (dois arcos por trecho)**: cortar o trecho no ponto mais
+distante da corda e ajustar um arco em cada metade piora o RMSE e não
+reduz bytes. Arcos com extremos fora da circunferência exigem emendas de
+1 px, que criam bicos. O ajuste cúbico fica.
+- **Converter cúbicas isoladas em arcos**: piora quinas (a estrela vai de
+RMSE 4,1 para 8,8) e quase não muda o tamanho. Só o arco de trecho inteiro
+compensa.
+- **Pontas em cunha menores que 1 px** (fixture `spiral-wedge`): não são
+perdidas pelo ajuste de curva, e sim pela segmentação, que absorve as
+pontas finas. A fixture `spiral-stroke` cobre o caso realista de traço
+fino.
 
 ### Pós-1.0 (planejado, não bloqueia)
-Mosaic seam-free; watershed para fotos; paleta fixa via API/CLI; gradients;
-WASM bindings; otimização de performance (paralelismo por camada).
+Mosaic seam-free; menos facetas nas curvas que não fecham círculo (biarcos);
+watershed para fotos; paleta fixa via API/CLI; gradients; WASM bindings;
+otimização de performance (paralelismo por camada).
 
 ## 5. Critérios de aceite da v1.0.0
 
@@ -231,7 +252,8 @@ WASM bindings; otimização de performance (paralelismo por camada).
 - [ ] Determinismo byte a byte; budgets de tamanho/nós nas goldens.
 - [ ] Lib utilizável sem disco (`trace_pixels`) e sem `unsafe`.
 - [ ] Erros tipados documentados; CLI com códigos de saída estáveis.
-- [ ] CI verde em Linux/macOS/Windows; MSRV testado; licença MIT mantida.
+- [x] Build verde em Linux x64, Windows x64 e Android aarch64; MSRV
+declarada; licença MIT mantida. (macOS não testado.)
 - [ ] Zero dependência sem justificativa/licença checada.
 
 ## Referências

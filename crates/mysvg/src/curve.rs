@@ -6,12 +6,17 @@
 //!
 //! 1. **Douglas-Peucker** com `tolerance` px remove vértices que não
 //!    carregam forma (trechos retos e degraus de escada).
-//! 2. **Ajuste cúbico por mínimos quadrados** (algoritmo de Schneider): o
+//! 2. **Suavização leve** do contorno denso (três passagens de um filtro
+//!    binomial, extremos fixos) tira a oscilação de ±1 px da escada de
+//!    pixels antes do ajuste.
+//! 3. **Ajuste cúbico por mínimos quadrados** (algoritmo de Schneider): o
 //!    polígono é dividido em trechos entre cantos e cada trecho recebe uma
-//!    ou mais cúbicas. O ajuste *aproxima* os vértices em vez de interpolá-
-//!    los, então a curva passa pelo meio dos degraus de 1 px da fronteira e
-//!    o serrilhado desaparece. Cantos com ângulo fechado são preservados
-//!    como âncoras exatas.
+//!    ou mais cúbicas. O ajuste roda sobre o contorno suavizado, mas o erro
+//!    é medido no contorno **original**: a curva fica lisa onde a escada é
+//!    ruído e se divide onde a borda real desvia. Cantos com ângulo fechado
+//!    são preservados como âncoras exatas.
+//! 4. Trechos quase circulares viram **arcos** (`A`), com limites de
+//!    abertura e de flecha para não transformar arestas em arcos.
 //!
 //! `smoothing` (0.0–1.0) encurta as alças das cúbicas ajustadas; em 0.0 a
 //! saída é o polígono simplificado puro.
@@ -22,6 +27,14 @@ const CORNER_COS: f64 = 0.342;
 
 /// Fração da `tolerance` usada como erro máximo do ajuste de curva.
 const ERROR_FACTOR: f64 = 1.0;
+
+/// Abertura mínima (radianos) para um trecho virar arco. Abaixo disso o arco
+/// não se distingue de uma reta e só gasta bytes. ≈ 29°.
+const MIN_ARC_SPAN: f64 = 0.5;
+
+/// Flecha mínima (px) entre a corda e o arco: abaixo disso a curva está
+/// dentro do erro aceitável de uma reta.
+const MIN_ARC_SAGITTA: f64 = 1.0;
 
 /// Ponto em coordenadas de pixels (origem no canto superior esquerdo).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -219,7 +232,8 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
         let end = anchor_indices[next_position];
         let polygon_start = anchors[position];
         let polygon_end = anchors[next_position];
-        let run = ring_run(&dense, start, end);
+        let raw = ring_run(&dense, start, end);
+        let run = smooth_run(&raw);
         if run.len() < 2 {
             continue;
         }
@@ -228,30 +242,32 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
             continue;
         }
 
+        // As tangentes vêm do contorno **cru**: a suavização desloca os
+        // pontos vizinhos dos extremos e desalinharia a alça na junção.
         let start_tangent = if corner[polygon_start] {
-            run[1].sub(run[0]).normalized()
+            raw[1].sub(raw[0]).normalized()
         } else {
             let previous = points[(polygon_start + n - 1) % n];
             let next = points[(polygon_start + 1) % n];
             next.sub(previous).normalized()
         };
         let end_tangent = if corner[polygon_end] {
-            run[run.len() - 2].sub(run[run.len() - 1]).normalized()
+            raw[raw.len() - 2].sub(raw[raw.len() - 1]).normalized()
         } else {
             let previous = points[(polygon_end + n - 1) % n];
             let next = points[(polygon_end + 1) % n];
             previous.sub(next).normalized()
         };
 
-        let circle = fit_circle(&run);
-        let circular = circle
-            .map(|(cx, cy, r)| circular_residual(&run, cx, cy, r) <= 1.5)
-            .unwrap_or(false);
+        let circle = fit_arc(&run);
 
-        let mut fitted = if circular {
-            let (cx, cy, r) = circle.unwrap();
+        let mut fitted = if let Some((cx, cy, r)) = circle {
             let first = run[0];
             let last = run[run.len() - 1];
+            // O extremo do trecho quase nunca cai exatamente na
+            // circunferência ajustada: projeta e emenda com um segmento
+            // mínimo. Sem isso o renderizador reescala o raio do arco para
+            // encaixar os dois pontos e a curva aparece deslocada.
             let first_proj = project_to_circle(first, cx, cy, r);
             let last_proj = project_to_circle(last, cx, cy, r);
             let signed_span = signed_angular_span(&run, cx, cy);
@@ -272,7 +288,13 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
             }
             out
         } else {
-            fit_cubic(&run, start_tangent, end_tangent, tolerance * ERROR_FACTOR)
+            fit_cubic(
+                &run,
+                &raw,
+                start_tangent,
+                end_tangent,
+                tolerance * ERROR_FACTOR,
+            )
         };
         if smoothing < 1.0 {
             let mut cursor = run[0];
@@ -295,6 +317,33 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
         start: dense[anchor_indices[0]],
         segments,
     }
+}
+
+/// Suaviza o trecho com um filtro binomial de 3 taps, mantendo os extremos
+/// fixos. O contorno da grade oscila ±1 px em volta da borda real (degraus
+/// de escada); ajustar a curva nesses degraus gera ondulações visíveis. Duas
+/// passagens reduzem o ruído de alta frequência sem mover a forma.
+fn smooth_run(points: &[Point]) -> Vec<Point> {
+    const PASSES: usize = 3;
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let last = points.len() - 1;
+    let mut current = points.to_vec();
+    let mut next = current.clone();
+    for _ in 0..PASSES {
+        for index in 1..last {
+            let previous = current[index - 1];
+            let point = current[index];
+            let following = current[index + 1];
+            next[index] = Point::new(
+                (previous.x + 2.0 * point.x + following.x) / 4.0,
+                (previous.y + 2.0 * point.y + following.y) / 4.0,
+            );
+        }
+        std::mem::swap(&mut current, &mut next);
+    }
+    current
 }
 
 /// Índice do ponto no contorno denso (os vértices do polígono são cópias
@@ -371,8 +420,13 @@ fn bernstein(t: f64) -> (f64, f64, f64, f64) {
 
 /// Ajusta um trecho aberto com cúbicas de Bézier, dividindo recursivamente
 /// enquanto o erro máximo exceder `error` (algoritmo de Schneider).
+///
+/// `points` é o contorno suavizado usado no ajuste; `reference` é o contorno
+/// original, usado para medir o erro. Assim a curva fica lisa onde a escada
+/// de pixels é ruído, mas ainda se divide onde a borda real desvia.
 fn fit_cubic(
     points: &[Point],
+    reference: &[Point],
     start_tangent: Point,
     end_tangent: Point,
     error: f64,
@@ -394,7 +448,7 @@ fn fit_cubic(
 
     let mut parameters = chord_length_parameterize(points);
     let mut bezier = generate_bezier(points, &parameters, start_tangent, end_tangent);
-    let (mut max_error, mut split) = compute_max_error(points, &bezier, &parameters);
+    let (mut max_error, mut split) = compute_max_error(reference, &bezier, &parameters);
 
     if max_error < error {
         return vec![bezier.to_segment()];
@@ -404,7 +458,7 @@ fn fit_cubic(
     for _ in 0..4 {
         parameters = reparameterize(points, &parameters, &bezier);
         bezier = generate_bezier(points, &parameters, start_tangent, end_tangent);
-        let (reduced, reduced_split) = compute_max_error(points, &bezier, &parameters);
+        let (reduced, reduced_split) = compute_max_error(reference, &bezier, &parameters);
         max_error = reduced;
         split = reduced_split;
         if max_error < error {
@@ -415,8 +469,20 @@ fn fit_cubic(
     // Divide no ponto de maior erro.
     let split = split.clamp(1, n - 2);
     let center = points[split - 1].sub(points[split + 1]).normalized();
-    let mut left = fit_cubic(&points[..=split], start_tangent, center, error);
-    let right = fit_cubic(&points[split..], center.scale(-1.0), end_tangent, error);
+    let mut left = fit_cubic(
+        &points[..=split],
+        &reference[..=split],
+        start_tangent,
+        center,
+        error,
+    );
+    let right = fit_cubic(
+        &points[split..],
+        &reference[split..],
+        center.scale(-1.0),
+        end_tangent,
+        error,
+    );
     left.extend(right);
     left
 }
@@ -528,6 +594,21 @@ fn reparameterize(points: &[Point], parameters: &[f64], bezier: &Bezier) -> Vec<
             t
         })
         .collect()
+}
+
+/// Circunferência que representa o trecho, quando vale trocá-lo por um arco.
+///
+/// Um arco só compensa se o trecho abrir ângulo e se a corda ficar longe da
+/// curva (flecha). Sem esses limites, trechos quase retos viram arcos
+/// enormes e quinas viram arcos pequenos: mais bytes e geometria errada.
+fn fit_arc(points: &[Point]) -> Option<(f64, f64, f64)> {
+    let (cx, cy, r) = fit_circle(points)?;
+    let span = signed_angular_span(points, cx, cy);
+    let sagitta = r * (1.0 - (span.abs() / 2.0).cos());
+    let circular = circular_residual(points, cx, cy, r) <= 1.5
+        && span.abs() >= MIN_ARC_SPAN
+        && sagitta >= MIN_ARC_SAGITTA;
+    circular.then_some((cx, cy, r))
 }
 
 /// Ajuste de círculo por mínimos quadrados (Kåsa). Retorna (cx, cy, r).
@@ -769,6 +850,31 @@ mod tests {
             .segments
             .iter()
             .any(|segment| matches!(segment, Segment::Cubic { .. } | Segment::Arc { .. })));
+    }
+
+    #[test]
+    fn straight_run_is_not_an_arc() {
+        let run: Vec<Point> = (0..30)
+            .map(|index| {
+                let t = f64::from(index);
+                Point::new(10.0 + 2.0 * t, 20.0 + 3.0 * t)
+            })
+            .collect();
+        assert!(fit_arc(&run).is_none());
+    }
+
+    #[test]
+    fn quarter_circle_becomes_an_arc() {
+        let count = 24;
+        let run: Vec<Point> = (0..=count)
+            .map(|index| {
+                let angle = index as f64 / count as f64 * std::f64::consts::FRAC_PI_2;
+                Point::new(50.0 + 20.0 * angle.cos(), 50.0 + 20.0 * angle.sin())
+            })
+            .collect();
+        let (cx, cy, r) = fit_arc(&run).expect("quarto de círculo deveria virar arco");
+        assert!((r - 20.0).abs() < 0.5, "raio ajustado {r}");
+        assert!((cx - 50.0).abs() < 0.5 && (cy - 50.0).abs() < 0.5);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! qualidade:
 //!
 //! ```text
-//! UPDATE_GOLDEN=1 cargo test -p img2svg --test golden
+//! UPDATE_GOLDEN=1 cargo test -p mysvg --test golden
 //! ```
 //!
 //! As imagens são construídas em código (sem arquivos binários no
@@ -68,7 +68,7 @@ fn check_golden(name: &str, image: &RasterImage, options: &VectorizeOptions) {
 
     let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
-            "golden `{name}` indisponível ({error}); rode `UPDATE_GOLDEN=1 cargo test -p img2svg --test golden`"
+            "golden `{name}` indisponível ({error}); rode `UPDATE_GOLDEN=1 cargo test -p mysvg --test golden`"
         )
     });
     assert_eq!(

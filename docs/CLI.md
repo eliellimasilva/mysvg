@@ -1,8 +1,8 @@
-# Especificação do CLI — `vector`
+# Especificação do CLI — `mysvg`
 
-O binário `vector` é a interface de linha de comando do projeto. Ele é
+O binário `mysvg` é a interface de linha de comando do projeto. Ele é
 **apenas** a camada de apresentação: traduz argumentos para
-`vector::VectorizeOptions`, chama a biblioteca (`vector::trace`) e traduz o
+`mysvg::VectorizeOptions`, chama a biblioteca (`mysvg::trace`) e traduz o
 resultado para stdout/arquivo + código de saída. Nenhuma regra de
 vetorização vive no CLI.
 
@@ -70,7 +70,7 @@ mysvg -v --alpha-threshold 0.3 scan.png
 | `2` | Erro de uso (argumentos inválidos — emitido pelo `clap`) |
 | `3` | Erro de E/S (entrada não encontrada, falha de leitura/escrita) |
 
-## Status (0.1.0)
+## Status (1.0.0)
 
 O pipeline está ligado ponta a ponta: o CLI decodifica PNG/JPEG/WebP/BMP,
 separa forma e fundo (alfa ou cor de fundo dominante), quantiza a paleta em
