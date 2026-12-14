@@ -579,15 +579,18 @@ fn mode_filter(labels: &mut [u16], width: u32, height: u32, radius: i64) {
                     best_count = count;
                 }
             }
+            // Só troca quando há maioria forte (≥ 2/3 da janela) **e** o
+            // pixel está quase isolado (no máximo 2 vizinhos da própria cor).
+            // A maioria sozinha apagava traços de 1 px: o pixel do traço tem
+            // 3 de 9 na janela e o fundo 6, então o traço inteiro sumia.
+            let total = ((2 * radius + 1) * (2 * radius + 1)) as u32;
+            let index = y as usize * width as usize + x as usize;
+            let center = labels[index];
+            let center_count = counts[usize::from(center)];
             for &label in &touched {
                 counts[usize::from(label)] = 0;
             }
-            // Só troca quando há maioria forte (≥ 2/3 da janela). Uma
-            // maioria simples comeria cantos convexos e linhas finas —
-            // exatamente o que um logo precisa preservar.
-            let total = ((2 * radius + 1) * (2 * radius + 1)) as u32;
-            let center = labels[y as usize * width as usize + x as usize];
-            out[y as usize * width as usize + x as usize] = if best_count * 3 >= total * 2 {
+            out[index] = if center_count <= 2 && best_count * 3 >= total * 2 {
                 best
             } else {
                 center
@@ -632,7 +635,20 @@ fn connected_regions(
             pixels.push(index);
             let x = (index % width as usize) as i64;
             let y = (index / width as usize) as i64;
-            for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+            // Contagem de área com 8 vizinhos. Com 4 vizinhos, um traço de
+            // 1 px na diagonal vira centenas de "regiões" de 1 pixel e todas
+            // são absorvidas como ruído. A geometria continua 4-conectada na
+            // extração de contorno; aqui só medimos o tamanho aparente.
+            for (dx, dy) in [
+                (1i64, 0i64),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+                (1, 1),
+                (1, -1),
+                (-1, 1),
+                (-1, -1),
+            ] {
                 let nx = x + dx;
                 let ny = y + dy;
                 if nx < 0 || ny < 0 || nx >= i64::from(width) || ny >= i64::from(height) {
@@ -987,6 +1003,38 @@ mod tests {
         // A de cima não invade a de baixo nem o fundo.
         assert!(!upper[8]);
         assert!(!upper[6]);
+    }
+
+    #[test]
+    fn one_pixel_line_survives_noise_removal() {
+        // Linha de 1 px numa imagem 40×40, onde os filtros espaciais estão
+        // ativos. O filtro de moda via só 3 de 9 pixels da linha na janela
+        // 3×3 e trocava todos pelo fundo, apagando o traço.
+        let mut pixels = vec![[0u8, 0, 0, 0]; 40 * 40];
+        for x in 0..40 {
+            pixels[20 * 40 + x] = [240, 240, 240, 255];
+        }
+        let segmentation = segment(&image(40, 40, pixels), &VectorizeOptions::default());
+        assert_eq!(segmentation.layer_count(), 1);
+        let mask = segmentation.mask(1);
+        assert!(
+            (0..40).all(|x| mask[20 * 40 + x]),
+            "a linha inteira deve ficar"
+        );
+    }
+
+    #[test]
+    fn one_pixel_diagonal_survives_noise_removal() {
+        // Traço de 1 px na diagonal: com contagem de área em 4 vizinhos ele
+        // vira 40 regiões de 1 pixel e some. A área é medida em 8 vizinhos.
+        let mut pixels = vec![[0u8, 0, 0, 0]; 40 * 40];
+        for step in 0..40 {
+            pixels[step * 40 + step] = [240, 240, 240, 255];
+        }
+        let segmentation = segment(&image(40, 40, pixels), &VectorizeOptions::default());
+        assert_eq!(segmentation.layer_count(), 1);
+        let mask = segmentation.mask(1);
+        assert!((0..40).all(|step| mask[step * 40 + step]));
     }
 
     #[test]

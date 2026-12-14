@@ -196,8 +196,14 @@ sendo override por campo sobre o preset resolvido.
   que 0,04 em OKLab são fundidos. Sem isso, imagens com borda suave gastam
   as cores em tons intermediários e geram centenas de formas minúsculas.
 - `remove_noise`: despeckle 3×3 (só pixels isolados), filtro de moda
-  espacial com maioria de 2/3 (preserva cantos e linhas finas) e absorção
-  de regiões menores que 1/16384 da imagem pelo vizinho majoritário.
+  espacial com maioria de 2/3 **e** exigência de centro quase isolado (≤ 2
+  vizinhos da própria cor), e absorção de regiões menores que 1/16384 da
+  imagem pelo vizinho majoritário. A área da região é contada com **8
+  vizinhos**: com 4, um traço de 1 px na diagonal vira dezenas de regiões de
+  1 pixel e o traço inteiro era absorvido como ruído. Custo medido em
+  `pexels-steve`: RMSE 23,1 → 22,1 e +28% de bytes (textura da pintura com
+  mais manchas diagonais preservadas); nas fixtures, `star` foi de 4,09 para
+  3,80 e `nodejs` de 4,17 para 4,12.
 - Buracos: todos os subpaths de uma cor vão no mesmo `<path>` com
   `fill-rule="evenodd"`; paths separados não se anulariam.
 
@@ -276,6 +282,9 @@ compensa.
   nós (contra 3,2 / 453 / 33) e `oip` a 5,8 KB. A franja contínua fica.
 
 ### Pós-1.0 (planejado, não bloqueia)
+`scripts/stress_check.py` cobre casos difíceis que não estão nas fixtures:
+traço de 1 px (reto e diagonal), `pinch`, listras diagonais, grade fina,
+buraco que toca a borda e forma encostada na borda. Roda fora do CI.
 Mosaic seam-free; menos facetas nas curvas que não fecham círculo (biarcos);
 watershed para fotos; paleta fixa via API/CLI; gradients; WASM bindings;
 otimização de performance (paralelismo por camada).
