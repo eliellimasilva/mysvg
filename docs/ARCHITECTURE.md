@@ -181,7 +181,12 @@ sendo override por campo sobre o preset resolvido.
 ### M2 — Cor *(concluído na 1.0.0)*
 - Chaveamento de transparência por alfa; em imagens opacas, fundo
   dominante detectado por bins de 5 bits na borda (tolera ruído de JPEG).
-  Sem cor dominante, a polaridade vem da luminância média da borda.
+  Sem cor dominante, a polaridade vem da luminância média da borda —
+  **exceto** quando a borda é predominantemente saturada: ali não existe
+  papel de fundo, é uma pintura/foto, e todos os pixels são visíveis. Aplicar
+  a polaridade nessa imagem apagava toda a área clara e deixava buracos
+  transparentes no SVG (`docs/pexels-steve-13612601.png`: 41 mil pixels
+  transparentes, RMSE 95,5; com a regra, zero e RMSE 23,1).
 - Fundo detectado vira um `<rect>` de página inteira no SVG; sem ele um
   fundo escuro com texto claro perderia o contraste.
 - Paleta k-means++ determinística em OKLab, limitada por `colors`/preset;
@@ -229,6 +234,13 @@ sendo override por campo sobre o preset resolvido.
 - Um laço com um único canto é dividido no vértice mais distante. Sem isso o
   trecho daria a volta completa e um arco de 360° desenharia um path de dois
   pontos (nada).
+- A simplificação devolve **índices** do contorno denso, não pontos. Num
+  contorno que passa duas vezes pelo mesmo ponto (pinch), procurar o ponto
+  por igualdade achava sempre a primeira ocorrência: os dois âncoras caíam
+  na mesma posição e o laço era traçado duas vezes. Em `evenodd` o segundo
+  passe anulava o primeiro e a forma sumia — no `pexels-steve` uma faixa de
+  62×164 px virou 3 pixels. O teste
+  `self_touching_ring_keeps_one_ordered_pass` fixa a ordem dos índices.
 
 ### M4 — Robustez de lib *(parcial)*
 - `trace_pixels` e `RasterImage` públicos (feito).

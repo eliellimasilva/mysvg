@@ -25,6 +25,10 @@ use crate::VectorizeOptions;
 /// cor do fundo ou de uma forma.
 const COLOR_DISTANCE: u8 = 32;
 
+/// Saturação (maior canal − menor canal) mínima para um pixel de borda
+/// contar como colorido.
+const COLORFUL_CHROMA: u8 = 40;
+
 /// Fração da imagem que uma região precisa ocupar para não ser tratada
 /// como ruído: 1/16384 (~0,006%). Em 1024×1024 isso equivale a 64 pixels.
 const SPECKLE_AREA_DIVISOR: u64 = 16_384;
@@ -155,6 +159,10 @@ pub(crate) fn segment(image: &RasterImage, options: &VectorizeOptions) -> Segmen
         Some(_) => true,
         None => !has_alpha && mean_border_luminance(&rgb, width, height) < 64.0,
     };
+    // Borda heterogênea e colorida não é papel: é uma imagem sem fundo único
+    // (pintura, foto). Aplicar ali a polaridade por luminância apagaria toda
+    // a área clara da imagem, deixando buracos transparentes no SVG.
+    let picture = !has_alpha && background.is_none() && colorful_border(&rgb, width, height);
 
     let mut visible = vec![false; total];
     for y in 0..height {
@@ -162,6 +170,8 @@ pub(crate) fn segment(image: &RasterImage, options: &VectorizeOptions) -> Segmen
             let index = y as usize * width as usize + x as usize;
             visible[index] = if has_alpha {
                 f32::from(alpha[index]) / 255.0 >= options.alpha_threshold
+            } else if picture {
+                true
             } else {
                 match background {
                     Some(background) => {
@@ -433,6 +443,38 @@ fn dominant_border_color(rgb: &[[u8; 3]], width: u32, height: u32) -> Option<[u8
         ((sums[1] + count / 2) / count) as u8,
         ((sums[2] + count / 2) / count) as u8,
     ])
+}
+
+/// A borda é predominantemente colorida (saturada)?
+///
+/// Uma borda colorida indica uma imagem sem papel de fundo; ali nenhum
+/// pixel deve ser descartado por luminância. Pixel saturado é aquele cuja
+/// diferença entre o maior e o menor canal passa de [`COLORFUL_CHROMA`].
+fn colorful_border(rgb: &[[u8; 3]], width: u32, height: u32) -> bool {
+    let mut colorful = 0u64;
+    let mut count = 0u64;
+    let mut visit = |x: u32, y: u32| {
+        let color = rgb[y as usize * width as usize + x as usize];
+        let max = color.iter().copied().max().unwrap_or(0);
+        let min = color.iter().copied().min().unwrap_or(0);
+        if max - min > COLORFUL_CHROMA {
+            colorful += 1;
+        }
+        count += 1;
+    };
+    for x in 0..width {
+        visit(x, 0);
+        if height > 1 {
+            visit(x, height - 1);
+        }
+    }
+    for y in 1..height.saturating_sub(1) {
+        visit(0, y);
+        if width > 1 {
+            visit(width - 1, y);
+        }
+    }
+    count > 0 && colorful * 2 > count
 }
 
 /// Luminância média da borda da imagem.

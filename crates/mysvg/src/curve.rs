@@ -121,11 +121,11 @@ pub(crate) struct SubPath {
 ///
 /// O laço é cortado em dois no vértice mais distante do primeiro, cada
 /// metade é simplificada como polilinha aberta e as duas são remontadas.
-pub(crate) fn simplify_closed(ring: &[Point], tolerance: f64) -> Vec<Point> {
+pub(crate) fn simplify_closed(ring: &[Point], tolerance: f64) -> Vec<usize> {
     let points = dedupe(ring);
     let n = points.len();
     if n <= 3 {
-        return points;
+        return (0..n).collect();
     }
 
     let mut anchor = 0;
@@ -138,18 +138,70 @@ pub(crate) fn simplify_closed(ring: &[Point], tolerance: f64) -> Vec<Point> {
         }
     }
     if anchor == 0 {
-        return points;
+        return (0..n).collect();
     }
 
-    let first = douglas_peucker(&points[..=anchor], tolerance);
-    let mut second_points = points[anchor..].to_vec();
-    second_points.push(points[0]);
-    let second = douglas_peucker(&second_points, tolerance);
+    let mut first = douglas_peucker_indices(&points, 0, anchor + 1, tolerance);
+    let mut second = douglas_peucker_indices(&points, anchor, n + 1, tolerance);
 
     let mut out = Vec::with_capacity(first.len() + second.len());
-    out.extend_from_slice(&first[..first.len() - 1]);
-    out.extend_from_slice(&second[..second.len() - 1]);
+    out.append(&mut first);
+    // O primeiro ponto do segundo trecho é o último do primeiro, e o último
+    // do segundo (que fecha o laço) é o primeiro do primeiro: os dois saem.
+    out.pop();
+    let _ = second.pop();
+    out.append(&mut second);
     out
+}
+
+/// Douglas-Peucker que devolve **índices** do contorno denso.
+///
+/// Devolver índices, e não pontos, é essencial em contornos que passam duas
+/// vezes pelo mesmo ponto: procurar o ponto no contorno acharia sempre a
+/// primeira ocorrência e o laço seria percorrido duas vezes.
+///
+/// O trecho vai de `start` até `end` (exclusive); `end` pode ser `n`, quando
+/// então o trecho não fecha e o último ponto é `n - 1`.
+fn douglas_peucker_indices(
+    points: &[Point],
+    start: usize,
+    end: usize,
+    tolerance: f64,
+) -> Vec<usize> {
+    let n = points.len();
+    let count = end - start;
+    if count <= 2 {
+        return (start..end).collect();
+    }
+    let at = |index: usize| points[(start + index) % n];
+    let mut keep = vec![false; count];
+    keep[0] = true;
+    keep[count - 1] = true;
+
+    let mut stack = vec![(0usize, count - 1)];
+    while let Some((from, to)) = stack.pop() {
+        if to <= from + 1 {
+            continue;
+        }
+        let mut farthest = from;
+        let mut farthest_distance = -1.0;
+        for index in from + 1..to {
+            let distance = distance_to_segment(at(index), at(from), at(to));
+            if distance > farthest_distance {
+                farthest_distance = distance;
+                farthest = index;
+            }
+        }
+        if farthest_distance > tolerance {
+            keep[farthest] = true;
+            stack.push((from, farthest));
+            stack.push((farthest, to));
+        }
+    }
+
+    (0..count)
+        .filter_map(|index| keep[index].then_some((start + index) % n))
+        .collect()
 }
 
 /// Converte o laço fechado em subpath cúbico por mínimos quadrados.
@@ -165,6 +217,7 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
     // curva estourar entre eles; com os pontos densos o erro máximo medido
     // limita o desvio da curva à fronteira real.
     let dense = dedupe(ring);
+    // `points` guarda índices para `dense`, não cópias dos pontos.
     let points = simplify_closed(&dense, tolerance);
     let smoothing = f64::from(smoothing.clamp(0.0, 1.0));
     let n = points.len();
@@ -177,11 +230,11 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
     }
     if n < 3 || smoothing <= f64::EPSILON {
         let mut segments = Vec::with_capacity(n);
-        for point in points.iter().skip(1) {
-            segments.push(Segment::Line(*point));
+        for index in &points[1..] {
+            segments.push(Segment::Line(dense[*index]));
         }
         return SubPath {
-            start: points[0],
+            start: dense[points[0]],
             segments,
         };
     }
@@ -192,9 +245,9 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
     let min_edge = (tolerance * 2.0).max(2.0);
     let mut corner = vec![false; n];
     for index in 0..n {
-        let previous = points[(index + n - 1) % n];
-        let current = points[index];
-        let next = points[(index + 1) % n];
+        let previous = dense[points[(index + n - 1) % n]];
+        let current = dense[points[index]];
+        let next = dense[points[(index + 1) % n]];
         let incoming = current.sub(previous);
         let outgoing = next.sub(current);
         let incoming_len = incoming.len();
@@ -213,7 +266,7 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
         let mut far = origin;
         let mut far_distance = -1.0;
         for index in 0..n {
-            let distance = points[index].distance(points[origin]);
+            let distance = dense[points[index]].distance(dense[points[origin]]);
             if distance > far_distance {
                 far_distance = distance;
                 far = index;
@@ -222,11 +275,10 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
         anchors = vec![origin, far];
     }
 
-    // Converte os âncoras do polígono para índices no contorno denso.
-    let anchor_indices: Vec<usize> = anchors
-        .iter()
-        .map(|&index| ring_index(&dense, points[index]))
-        .collect();
+    // Os âncoras já são posições no polígono, que por sua vez são índices no
+    // contorno denso. A conversão direta preserva as repetições de um
+    // contorno que se toca.
+    let anchor_indices: Vec<usize> = anchors.iter().map(|&index| points[index]).collect();
 
     let mut segments = Vec::new();
     for (position, &start) in anchor_indices.iter().enumerate() {
@@ -249,15 +301,15 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
         let start_tangent = if corner[polygon_start] {
             raw[1].sub(raw[0]).normalized()
         } else {
-            let previous = points[(polygon_start + n - 1) % n];
-            let next = points[(polygon_start + 1) % n];
+            let previous = dense[points[(polygon_start + n - 1) % n]];
+            let next = dense[points[(polygon_start + 1) % n]];
             next.sub(previous).normalized()
         };
         let end_tangent = if corner[polygon_end] {
             raw[raw.len() - 2].sub(raw[raw.len() - 1]).normalized()
         } else {
-            let previous = points[(polygon_end + n - 1) % n];
-            let next = points[(polygon_end + 1) % n];
+            let previous = dense[points[(polygon_end + n - 1) % n]];
+            let next = dense[points[(polygon_end + 1) % n]];
             previous.sub(next).normalized()
         };
 
@@ -346,14 +398,6 @@ fn smooth_run(points: &[Point]) -> Vec<Point> {
         std::mem::swap(&mut current, &mut next);
     }
     current
-}
-
-/// Índice do ponto no contorno denso (os vértices do polígono são cópias
-/// exatas de pontos do contorno).
-fn ring_index(ring: &[Point], point: Point) -> usize {
-    ring.iter()
-        .position(|&candidate| candidate == point)
-        .unwrap_or(0)
 }
 
 /// Trecho do laço de `start` até `end` (inclusive), dando a volta se
@@ -776,42 +820,6 @@ fn dedupe(ring: &[Point]) -> Vec<Point> {
     points
 }
 
-fn douglas_peucker(points: &[Point], tolerance: f64) -> Vec<Point> {
-    if points.len() <= 2 {
-        return points.to_vec();
-    }
-    let mut keep = vec![false; points.len()];
-    keep[0] = true;
-    keep[points.len() - 1] = true;
-
-    let mut stack = vec![(0usize, points.len() - 1)];
-    while let Some((start, end)) = stack.pop() {
-        if end <= start + 1 {
-            continue;
-        }
-        let mut farthest = start;
-        let mut farthest_distance = -1.0;
-        for index in start + 1..end {
-            let distance = distance_to_segment(points[index], points[start], points[end]);
-            if distance > farthest_distance {
-                farthest_distance = distance;
-                farthest = index;
-            }
-        }
-        if farthest_distance > tolerance {
-            keep[farthest] = true;
-            stack.push((start, farthest));
-            stack.push((farthest, end));
-        }
-    }
-
-    points
-        .iter()
-        .zip(keep)
-        .filter_map(|(point, keep)| keep.then_some(*point))
-        .collect()
-}
-
 /// Distância de um ponto ao segmento `a`–`b`.
 pub(crate) fn distance_to_segment(point: Point, a: Point, b: Point) -> f64 {
     let ab = b.sub(a);
@@ -859,6 +867,29 @@ mod tests {
         }
         let simplified = simplify_closed(&ring, 1.0);
         assert_eq!(simplified.len(), 4);
+    }
+
+    #[test]
+    fn self_touching_ring_keeps_one_ordered_pass() {
+        // Contorno que volta a um vértice já visitado (pinch): o contorno
+        // denso repete o ponto (10, 10). Devolver índices garante um passe
+        // único e em ordem; antes, procurar o ponto no contorno mapeava os
+        // dois âncoras para a mesma posição e o laço era traçado duas vezes.
+        let ring = vec![
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(20.0, 10.0),
+            Point::new(20.0, 20.0),
+            Point::new(10.0, 10.0),
+            Point::new(10.0, 20.0),
+            Point::new(0.0, 10.0),
+            Point::new(10.0, 10.0),
+        ];
+        let indices = simplify_closed(&ring, 0.0);
+        assert!(
+            indices.windows(2).all(|pair| pair[0] < pair[1]),
+            "índices devem ser únicos e crescentes: {indices:?}"
+        );
     }
 
     #[test]
