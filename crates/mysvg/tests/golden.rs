@@ -109,6 +109,34 @@ fn golden_donut() {
 }
 
 #[test]
+fn two_adjacent_colors_share_a_seam() {
+    // Duas formas encostadas, cores diferentes: a de baixo (pintada
+    // primeiro) avança 1 px sob a de cima, para a emenda das duas curvas
+    // suavizadas não ficar com fresta clara.
+    let image = image(32, 16, |x, _| {
+        if x < 16 {
+            [200, 30, 30, 255]
+        } else {
+            [30, 60, 220, 255]
+        }
+    });
+    check_golden("two-colors", &image, &VectorizeOptions::default());
+
+    let svg = trace_pixels(&image, &VectorizeOptions::default()).expect("vetorização");
+    let text = svg.as_str();
+    assert!(text.contains("fill=\"#c81e1e\""));
+    assert!(text.contains("fill=\"#1e3cdc\""));
+    assert!(
+        text.contains("H17V16H0Z"),
+        "a camada de baixo deve avançar sob a de cima: {text}"
+    );
+    assert!(
+        text.contains("M16 0H32V16H16Z"),
+        "a camada de cima não deve invadir a de baixo: {text}"
+    );
+}
+
+#[test]
 fn gradient_fits_size_and_node_budget() {
     let image = image(64, 64, |x, y| {
         [(x * 4) as u8, (y * 4) as u8, ((x + y) * 2) as u8, 255]

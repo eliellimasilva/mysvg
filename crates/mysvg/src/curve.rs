@@ -205,19 +205,21 @@ pub(crate) fn fit_closed(ring: &[Point], tolerance: f64, smoothing: f32) -> SubP
     }
 
     let mut anchors: Vec<usize> = (0..n).filter(|&index| corner[index]).collect();
-    if anchors.is_empty() {
-        // Sem cantos: divide o laço em dois trechos a partir do vértice mais
-        // distante, para o ajuste ter começo e fim.
-        let mut far = n / 2;
+    if anchors.len() < 2 {
+        // Sem cantos, ou com um canto só: divide o laço em dois trechos a
+        // partir do vértice mais distante. Um trecho único daria a volta
+        // completa e não viraria nem arco nem cúbica.
+        let origin = anchors.first().copied().unwrap_or(0);
+        let mut far = origin;
         let mut far_distance = -1.0;
-        for index in 1..n {
-            let distance = points[index].distance(points[0]);
+        for index in 0..n {
+            let distance = points[index].distance(points[origin]);
             if distance > far_distance {
                 far_distance = distance;
                 far = index;
             }
         }
-        anchors = vec![0, far];
+        anchors = vec![origin, far];
     }
 
     // Converte os âncoras do polígono para índices no contorno denso.
@@ -445,6 +447,27 @@ fn fit_cubic(
             to: p3,
         }];
     }
+    // Extremos coincidentes (um canto só no laço): a cúbica teria corda
+    // zero e não desenharia nada. Divide no meio para virar duas curvas.
+    if p0.distance(p3) < 1e-6 {
+        let split = n / 2;
+        let center = points[split - 1].sub(points[split + 1]).normalized();
+        let mut left = fit_cubic(
+            &points[..=split],
+            &reference[..=split],
+            start_tangent,
+            center,
+            error,
+        );
+        left.extend(fit_cubic(
+            &points[split..],
+            &reference[split..],
+            center.scale(-1.0),
+            end_tangent,
+            error,
+        ));
+        return left;
+    }
 
     let mut parameters = chord_length_parameterize(points);
     let mut bezier = generate_bezier(points, &parameters, start_tangent, end_tangent);
@@ -604,10 +627,13 @@ fn reparameterize(points: &[Point], parameters: &[f64], bezier: &Bezier) -> Vec<
 fn fit_arc(points: &[Point]) -> Option<(f64, f64, f64)> {
     let (cx, cy, r) = fit_circle(points)?;
     let span = signed_angular_span(points, cx, cy);
-    let sagitta = r * (1.0 - (span.abs() / 2.0).cos());
+    // A flecha do arco não basta: um trecho reto também cabe numa
+    // circunferência grande (resíduo pequeno), e o arco resultante sairia da
+    // reta. O que decide é o quanto os pontos se afastam da corda.
+    let bow = chord_bow(points);
     let circular = circular_residual(points, cx, cy, r) <= 1.5
         && span.abs() >= MIN_ARC_SPAN
-        && sagitta >= MIN_ARC_SAGITTA;
+        && bow >= MIN_ARC_SAGITTA;
     circular.then_some((cx, cy, r))
 }
 
@@ -684,6 +710,18 @@ fn fit_circle(points: &[Point]) -> Option<(f64, f64, f64)> {
         return None;
     }
     Some((cx, cy, r2.sqrt()))
+}
+
+/// Maior distância dos pontos à corda entre o primeiro e o último.
+fn chord_bow(points: &[Point]) -> f64 {
+    let last = match points.last() {
+        Some(&last) => last,
+        None => return 0.0,
+    };
+    let first = points[0];
+    points.iter().skip(1).fold(0.0f64, |max, &point| {
+        max.max(distance_to_segment(point, first, last))
+    })
 }
 
 fn circular_residual(points: &[Point], cx: f64, cy: f64, r: f64) -> f64 {

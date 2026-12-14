@@ -26,7 +26,7 @@ pub(crate) fn vectorize(image: &RasterImage, options: &VectorizeOptions) -> SvgD
 
     let mut shapes = Vec::new();
     for label in 1..=segmentation.layer_count() as u16 {
-        let mask = segmentation.mask(label);
+        let mask = segmentation.mask_for_trace(label);
         let contours = contour::extract(
             width,
             height,

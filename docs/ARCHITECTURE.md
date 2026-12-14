@@ -213,7 +213,22 @@ sendo override por campo sobre o preset resolvido.
   com `H`/`V` e grouping `<g fill>`, budgets golden no CI.
 - Trechos quase circulares viram arcos SVG (`A`): o círculo é ajustado por
   Kåsa, os extremos são projetados na circunferência e o arco só entra se o
-  resíduo for pequeno. Isso remove facetas em curvas sem piorar o RMSE.
+  resíduo for pequeno **e se os pontos realmente se afastarem da corda**
+  (flecha medida nos pontos, não no círculo ajustado). Só o resíduo deixava
+  uma aresta reta virar arco: qualquer reta cabe numa circunferência grande,
+  e o arco resultante saía 1 px da borda. Isso remove facetas em curvas sem
+  piorar o RMSE.
+- Fronteiras entre camadas vizinhas: cada máscara cresce 1 px **sob** as
+  camadas que são pintadas depois. A suavização independente dos dois lados
+  deixava uma fresta clara de ~1 px entre as cores; a sobreposição a cobre
+  sem mover a borda visível nem encolher detalhes finos (o fundo nunca é
+  invadido). Em `two-discs` o RMSE caiu de 5,0 para 3,2 e o SVG de 741 para
+  453 bytes. O teste `two_adjacent_colors_share_a_seam` (golden
+  `two-colors`) fixa o comportamento: a camada de baixo chega a `H17` e a de
+  cima começa em `16`.
+- Um laço com um único canto é dividido no vértice mais distante. Sem isso o
+  trecho daria a volta completa e um arco de 360° desenharia um path de dois
+  pontos (nada).
 
 ### M4 — Robustez de lib *(parcial)*
 - `trace_pixels` e `RasterImage` públicos (feito).
@@ -236,9 +251,17 @@ reduz bytes. Arcos com extremos fora da circunferência exigem emendas de
 RMSE 4,1 para 8,8) e quase não muda o tamanho. Só o arco de trecho inteiro
 compensa.
 - **Pontas em cunha menores que 1 px** (fixture `spiral-wedge`): não são
-perdidas pelo ajuste de curva, e sim pela segmentação, que absorve as
-pontas finas. A fixture `spiral-stroke` cobre o caso realista de traço
-fino.
+  perdidas pelo ajuste de curva, e sim pela segmentação, que absorve as
+  pontas finas. A fixture `spiral-stroke` cobre o caso realista de traço
+  fino.
+- **Sobreposição simétrica de 1 px** (todas as camadas invadindo todas): pior
+  que a sobreposição só para baixo. A cor de baixo reaparece como listra de
+  1 px sob a borda suavizada da de cima (`two-discs` vai a RMSE 6,4; `oip` a
+  10,8).
+- **Sobrepor só onde a emenda faz curva** (pular a franja em trechos retos,
+  onde as duas curvas coincidem): o limite fica serrilhado, a camada de baixo
+  ganha degraus e o path cresce — `two-discs` vai a RMSE 3,4, 664 bytes e 42
+  nós (contra 3,2 / 453 / 33) e `oip` a 5,8 KB. A franja contínua fica.
 
 ### Pós-1.0 (planejado, não bloqueia)
 Mosaic seam-free; menos facetas nas curvas que não fecham círculo (biarcos);

@@ -78,6 +78,45 @@ impl Segmentation {
     pub(crate) fn mask(&self, label: u16) -> Vec<bool> {
         self.labels.iter().map(|&value| value == label).collect()
     }
+
+    /// Máscara usada no tracing: a camada mais uma franja de 1 px que fica
+    /// **por baixo** das camadas pintadas depois dela.
+    ///
+    /// Cada camada é traçada e suavizada de forma independente. Na fronteira
+    /// entre duas cores, as duas curvas suavizadas ficam ligeiramente para
+    /// dentro e sobra uma fresta clara de ~1 px. Como as camadas são pintadas
+    /// na ordem dos rótulos (a de cima por último), a camada de baixo invade
+    /// 1 px sob a de cima e a fresta é coberta. A borda visível continua sendo
+    /// a da camada de cima, sem deslocamento. O contrário encolheria detalhes
+    /// finos como o olho branco de um logo.
+    pub(crate) fn mask_for_trace(&self, label: u16) -> Vec<bool> {
+        let mut mask = self.mask(label);
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let mut extra = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let index = y * width + x;
+                let pixel_label = self.labels[index];
+                // Só cresce sob camadas pintadas depois (rótulo maior); o
+                // fundo (0) nunca é invadido.
+                if pixel_label <= label {
+                    continue;
+                }
+                let touches = (x > 0 && self.labels[index - 1] == label)
+                    || (x + 1 < width && self.labels[index + 1] == label)
+                    || (y > 0 && self.labels[index - width] == label)
+                    || (y + 1 < height && self.labels[index + width] == label);
+                if touches {
+                    extra.push(index);
+                }
+            }
+        }
+        for index in extra {
+            mask[index] = true;
+        }
+        mask
+    }
 }
 
 /// Segmenta a imagem em camadas de cor.
@@ -877,6 +916,35 @@ mod tests {
         assert_eq!(segmentation.layer_count(), 1);
         assert_eq!(segmentation.paint(1), [56, 114, 165]);
         assert_eq!(segmentation.background(), Some([255, 255, 255]));
+    }
+
+    #[test]
+    fn trace_mask_only_bleeds_under_layers_painted_later() {
+        // Vermelho (mais claro, pintado primeiro) encostado no azul (pintado
+        // depois), sobre fundo branco.
+        let image = opaque(
+            6,
+            3,
+            &[
+                ([200, 0, 0], &[(1, 1), (2, 1)]),
+                ([0, 0, 200], &[(3, 1), (4, 1)]),
+            ],
+        );
+        let segmentation = segment(
+            &image,
+            &VectorizeOptions {
+                remove_noise: false,
+                ..VectorizeOptions::default()
+            },
+        );
+        assert_eq!(segmentation.layer_count(), 2);
+        let lower = segmentation.mask_for_trace(1);
+        let upper = segmentation.mask_for_trace(2);
+        // A camada de baixo invade 1 px da de cima, para fechar a fresta.
+        assert!(lower[9]);
+        // A de cima não invade a de baixo nem o fundo.
+        assert!(!upper[8]);
+        assert!(!upper[6]);
     }
 
     #[test]
